@@ -124,14 +124,14 @@ paths:
       tags: [ai]
       summary: SSE stream of an AI run's tokens
   /api/v1/approvals:
-    get: { tags: [approvals], summary: List approvals (filterable) }
+    get: { tags: [approvals], summary: List approvals visible to the caller (filterable) }
     post: { tags: [approvals], summary: Request approval }
   /api/v1/approvals/{id}:
-    get: { tags: [approvals], summary: Get approval }
+    get: { tags: [approvals], summary: Get a visible room approval }
   /api/v1/approvals/{id}/decide:
     post:
       tags: [approvals]
-      summary: Approve or reject (SECURITY_APPROVER + ADMIN)
+      summary: Record the first decision as an authorized room reviewer or approver
   /api/v1/audit:
     get:
       tags: [governance]

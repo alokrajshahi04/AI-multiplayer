@@ -1,9 +1,9 @@
 # Tolti AI
 
-**Sovereign, on-premise, air-gapped, multiplayer agentic AI workbench for confidential industrial work.**
+**A self-hostable multiplayer AI workbench prototype for trusted teams.**
 SIH26117 · Smart Automation · Doc v1.0
 
-> One task. Multiple trusted people. Multiple specialist AI capabilities. One shared source of truth. Zero required data egress.
+> Shared rooms for discussing evidence, recording human decisions and running configured AI capabilities. Hosting and model endpoints determine where data goes.
 
 ---
 
@@ -18,7 +18,7 @@ SIH26117 · Smart Automation · Doc v1.0
 | 5 | Model wiring (Ollama / vLLM endpoints) | ⏳ next |
 | 6 | Deployment hardening (TLS, multi-node WS fanout, backups) | ⏳ |
 
-**The full product loop works today**: sign in → pick a room (shared or private) → attach evidence (MinIO) → message the team → "Review & run" an AI request (routes through the Agent Router; fails gracefully into actionable error cards until a model endpoint is wired) → request approval → security sign-off → full audit trail. What is *not* wired yet is a real LLM endpoint — every model call returns a clean, retryable `FAILED` state instead of text.
+In a shared room, **Review desk** lets the driver ask a reviewer for a decision with written evidence, then preserves the request, decision, rationale and identities. This works without a model. Documents and AI execution are separate parts of the stack. A configured model endpoint is required for inference. This is not a production security or air-gap certification.
 
 ---
 

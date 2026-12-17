@@ -72,7 +72,34 @@ export async function websocketRoutes(app: any): Promise<void> {
 
         await setPresence(taskId, user.id, 'ONLINE');
 
-        const unsubscribe = registerRoomListener(taskId, (env) => send(env));
+        let delivery = Promise.resolve();
+        const unsubscribe = registerRoomListener(taskId, (env) => {
+            // Reviews carry user-supplied context. Recheck room access when
+            // delivering them, not just during the initial WebSocket upgrade.
+            if (env.type === 'approval:requested' || env.type === 'approval:decided') {
+                delivery = delivery.then(async () => {
+                    try {
+                        await requireTaskAccess(taskId, payload);
+                        if (socket.readyState === 1) send(env);
+                    } catch {
+                        if (socket.readyState !== 1) return;
+                        send({ type: 'error', payload: { code: 'NOT_FOUND', message: 'room access changed' } });
+                        socket.close();
+                    }
+                });
+                return;
+            }
+            if (env.type === 'activity' && env.payload?.event === 'member_removed' && env.payload.target_id === user.id) {
+                void requireTaskAccess(taskId, payload).catch(() => {
+                    if (socket.readyState === 1) {
+                        send({ type: 'error', payload: { code: 'NOT_FOUND', message: 'room access changed' } });
+                        socket.close();
+                    }
+                });
+                return;
+            }
+            if (socket.readyState === 1) send(env);
+        });
 
         sessions.set(socket as unknown as object, { taskId, userId: user.id, unsubscribe });
 

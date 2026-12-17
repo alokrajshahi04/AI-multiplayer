@@ -5,9 +5,9 @@ import {
     getApproval,
     listApprovals,
 } from './repo.js';
-import { asUser, forbidden, notFound } from '../utils/errors.js';
+import { asUser, badRequest, conflict, forbidden, notFound } from '../utils/errors.js';
 import { parseBody, parseQuery } from '../utils/validation.js';
-import { getTask, getMemberRoomRole } from '../tasks/repo.js';
+import { getMemberRoomRole } from '../tasks/repo.js';
 import { requireTaskAccess } from '../tasks/access.js';
 import { broadcastTaskEvent } from '../rooms/broadcaster.js';
 import { audit } from '../governance/audit.js';
@@ -17,13 +17,13 @@ const CreateSchema = z.object({
     task_id: z.string().uuid(),
     kind: z.enum(['OUTPUT', 'ACTION', 'REPORT', 'SENSITIVE_FINDING']),
     target_id: z.string().uuid().optional(),
-    summary: z.string().min(1),
-    reason: z.string().optional(),
+    summary: z.string().trim().min(1).max(4250),
+    reason: z.string().trim().max(4000).optional(),
 });
 
 const DecideSchema = z.object({
     decision: z.enum(['APPROVED', 'REJECTED']),
-    reason: z.string().optional(),
+    reason: z.string().trim().max(4000).optional(),
 });
 
 const ListQuerySchema = z.object({
@@ -38,13 +38,18 @@ export async function approvalRoutes(app: any): Promise<void> {
 
     app.get('/api/v1/approvals', async (req: any) => {
         const q = parseQuery(ListQuerySchema, req.query);
-        return listApprovals(q);
+        const u = asUser(req);
+        if (q.task_id) await requireTaskAccess(q.task_id, u);
+        return listApprovals({ ...q, caller: u });
     });
 
     app.post('/api/v1/approvals', async (req: any, reply: any) => {
         const u = asUser(req);
         const body = parseBody(CreateSchema, req.body);
         const task = await requireTaskAccess(body.task_id, u);
+        if (!u.system_roles.includes('ADMIN') && await getMemberRoomRole(task.id, u.sub) === 'WATCHER') {
+            throw forbidden('watchers can read but cannot request reviews');
+        }
         const created = await createApproval({
             task_id: body.task_id,
             requested_by: u.sub,
@@ -68,6 +73,7 @@ export async function approvalRoutes(app: any): Promise<void> {
         const { id } = req.params as { id: string };
         const approval = await getApproval(id);
         if (!approval) throw notFound();
+        await requireTaskAccess(approval.task_id, asUser(req));
         return approval;
     });
 
@@ -89,7 +95,12 @@ export async function approvalRoutes(app: any): Promise<void> {
         if (!canDecide) {
             throw forbidden('security approver, reviewer or admin only');
         }
+        if (approval.kind === 'REPORT' && !body.reason) throw badRequest('record a reason for this decision');
+        if (approval.kind === 'REPORT' && approval.requested_by === u.sub && task.kind === 'SHARED') {
+            throw forbidden('another reviewer must decide this request');
+        }
         const decided = await decideApproval(id, u.sub, body.decision, body.reason ?? null);
+        if (!decided) throw conflict('this request already has a decision');
         audit({
             actor_id: u.sub,
             event: body.decision === 'APPROVED' ? 'APPROVAL_GRANTED' : 'APPROVAL_REJECTED',
@@ -98,7 +109,7 @@ export async function approvalRoutes(app: any): Promise<void> {
             target_id: id,
             payload: { reason: body.reason ?? null },
         });
-        if (decided) broadcastTaskEvent(approval.task_id, { type: 'approval:decided', payload: { approval: decided } });
+        broadcastTaskEvent(approval.task_id, { type: 'approval:decided', payload: { approval: decided } });
         return decided;
     });
 }

@@ -273,10 +273,11 @@ export async function taskRoutes(app: any): Promise<void> {
             throw forbidden('only the room driver or a workspace admin can change roles');
         }
         if (userId === task.driver_id) throw badRequest('the driver role follows the handoff, not this endpoint');
+        if (!(await isTaskMember(id, userId))) throw notFound('room member not found');
         await setMemberRoomRole(id, userId, body.role);
         audit({
             actor_id: u.sub,
-            event: 'MEMBER_UPDATED',
+            event: 'ROLE_CHANGED',
             task_id: id,
             workspace_id: task.workspace_id,
             target_id: userId,

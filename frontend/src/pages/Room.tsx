@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import type { AIRun, Approval, Evidence, Message, PresenceEntry, Task, TaskMember, WorkspaceMember } from '@tolti/contracts';
-import { api } from '../api/client';
+import { ApiException, api } from '../api/client';
 import type { AutomationDef } from '../api/client';
 import { useTaskSocket, type WSEvent } from '../api/ws';
 import { hasRole, initialsOf, useAuth } from '../store/auth';
+import { ReviewQueue, type ReviewDecision } from './ReviewQueue';
 import {
     IconAlert, IconArrowUp, IconChat, IconChevronDown, IconCode, IconDoc, IconDownload,
     IconPaperclip, IconPlus, IconPulse, IconRefresh, IconSend, IconSpark, IconSwap, IconTrash, IconUpload, IconUsers, IconX,
 } from '../ui/icons';
 
-type Tab = 'chat' | 'documents' | 'code' | 'agent';
+type Tab = 'chat' | 'documents' | 'code' | 'agent' | 'review';
 
 // Mirror of the AI-engine automation registry. Shown when the registry is
 // unreachable so the Agent tab never renders an empty panel mid-demo; the
@@ -41,11 +42,34 @@ const FALLBACK_AUTOMATIONS: AutomationDef[] = [
 
 export function RoomPage() {
     const { id } = useParams<{ id: string }>();
-    const navigate = useNavigate();
+    return id ? <RoomWorkspace key={id} id={id} /> : null;
+}
+
+function mergeApprovals(current: Approval[], updates: Approval[]) {
+    const merged = new Map(current.map((entry) => [entry.id, entry]));
+    for (const entry of updates) {
+        const previous = merged.get(entry.id);
+        if (entry.state === 'PENDING' && previous && previous.state !== 'PENDING') continue;
+        merged.set(entry.id, { ...previous, ...entry });
+    }
+    return [...merged.values()].sort((a, b) => b.requested_at.localeCompare(a.requested_at));
+}
+
+function RoomWorkspace({ id }: { id: string }) {
     const { user } = useAuth();
+    const [search, setSearch] = useSearchParams();
+    const tab: Tab = ['documents', 'code', 'agent', 'review'].includes(search.get('view') ?? '') ? search.get('view') as Tab : 'chat';
+    function setTab(next: Tab) {
+        setSearch((cur) => {
+            const out = new URLSearchParams(cur);
+            if (next === 'chat') out.delete('view'); else out.set('view', next);
+            return out;
+        });
+    }
 
     const [task, setTask] = useState<Task | null>(null);
-    const [missing, setMissing] = useState(false);
+    const [loadError, setLoadError] = useState<'missing' | 'offline' | null>(null);
+    const [loadAttempt, retryLoad] = useState(0);
     const [members, setMembers] = useState<TaskMember[]>([]);      // room members (driver + invited)
     const [wsMembers, setWsMembers] = useState<WorkspaceMember[]>([]); // workspace roster (for invites)
     const [presence, setPresence] = useState<PresenceEntry[]>([]);
@@ -53,51 +77,81 @@ export function RoomPage() {
     const [runs, setRuns] = useState<AIRun[]>([]);
     const [evidence, setEvidence] = useState<Evidence[]>([]);
     const [approvals, setApprovals] = useState<Approval[]>([]);
-    const [tab, setTab] = useState<Tab>('chat');
+    const [reviewsLoaded, setReviewsLoaded] = useState(false);
+    const [reviewError, setReviewError] = useState<string | null>(null);
+    const lastEvent = useRef(0);
     const [expandedRun, setExpandedRun] = useState<string | null>(null);
     const [handoffOpen, setHandoffOpen] = useState(false);
     const [peopleOpen, setPeopleOpen] = useState(false);
     const streamRef = useRef<HTMLDivElement | null>(null);
 
-    const { connected, events } = useTaskSocket(id ?? null, !!id);
+    const { connected, events, reconnect } = useTaskSocket(id, !!task);
 
-    // ── Initial load ─────────────────────────────────────────────
-    useEffect(() => {
-        if (!id) return;
-        setMissing(false);
-        (async () => {
-            try {
-                const t = await api.get<Task>(`/api/v1/tasks/${id}`);
-                setTask(t);
-                const [mem, wsm, msg, rn, ev, ap] = await Promise.all([
-                    api.get<TaskMember[]>(`/api/v1/tasks/${id}/members`),
-                    api.get<WorkspaceMember[]>(`/api/v1/workspaces/${t.workspace_id}/members`),
-                    api.get<Message[]>(`/api/v1/tasks/${id}/messages`),
-                    api.get<AIRun[]>(`/api/v1/tasks/${id}/ai/runs`),
-                    api.get<Evidence[]>(`/api/v1/tasks/${id}/evidence`),
-                    api.get<{ items: Approval[] }>(`/api/v1/approvals?task_id=${id}`),
-                ]);
-                setMembers(mem); setWsMembers(wsm); setMessages(msg); setRuns(rn); setEvidence(ev); setApprovals(ap.items);
-            } catch {
-                setMissing(true);
-            }
-        })();
+    const refreshReviews = useCallback(async (signal?: AbortSignal) => {
+        try {
+            const data = await api.get<{ items: Approval[] }>(`/api/v1/approvals?task_id=${id}&page_size=100`, signal);
+            if (signal?.aborted) return;
+            setApprovals((current) => mergeApprovals(current, data.items));
+            setReviewsLoaded(true);
+            setReviewError(null);
+        } catch {
+            if (!signal?.aborted) setReviewError('Could not sync reviews. Check the connection and refresh. Previously loaded decisions are still shown.');
+        }
     }, [id]);
 
-    // ── Live updates ─────────────────────────────────────────────
+    // Keep request errors separate from denied access; retry a transport failure.
     useEffect(() => {
-        if (!events.length) return;
-        for (const ev of events) applyEvent(ev);
+        const control = new AbortController();
+        setLoadError(null);
+        (async () => {
+            try {
+                const t = await api.get<Task>(`/api/v1/tasks/${id}`, control.signal);
+                if (control.signal.aborted) return;
+                setTask(t);
+                const results = await Promise.allSettled([
+                    api.get<TaskMember[]>(`/api/v1/tasks/${id}/members`, control.signal),
+                    api.get<WorkspaceMember[]>(`/api/v1/workspaces/${t.workspace_id}/members`, control.signal),
+                    api.get<Message[]>(`/api/v1/tasks/${id}/messages`, control.signal),
+                    api.get<AIRun[]>(`/api/v1/tasks/${id}/ai/runs`, control.signal),
+                    api.get<Evidence[]>(`/api/v1/tasks/${id}/evidence`, control.signal),
+                    refreshReviews(control.signal),
+                ] as const);
+                if (control.signal.aborted) return;
+                const [mem, wsm, msg, rn, ev] = results;
+                if (mem.status === 'fulfilled') setMembers(mem.value);
+                if (wsm.status === 'fulfilled') setWsMembers(wsm.value);
+                if (msg.status === 'fulfilled') setMessages(msg.value);
+                if (rn.status === 'fulfilled') setRuns(rn.value);
+                if (ev.status === 'fulfilled') setEvidence(ev.value);
+            } catch (error) {
+                if (!control.signal.aborted) setLoadError(error instanceof ApiException && error.status === 404 ? 'missing' : 'offline');
+            }
+        })();
+        return () => control.abort();
+    }, [id, loadAttempt, refreshReviews]);
+
+    // Apply only newly received events. A replay must not overwrite a newer decision.
+    useEffect(() => {
+        for (const event of events) {
+            if (event._id <= lastEvent.current) continue;
+            lastEvent.current = event._id;
+            applyEvent(event);
+        }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [events]);
 
     function applyEvent(ev: WSEvent) {
         switch (ev.type) {
+            case 'error':
+                if (ev.payload.code === 'NOT_FOUND') setLoadError('missing');
+                break;
             case 'hello:ok':
                 setTask(ev.payload.task);
                 setMessages(ev.payload.initial_messages);
                 setEvidence(ev.payload.initial_evidence);
                 setPresence(ev.payload.initial_presence);
+                void refreshReviews();
+                void refreshMembers();
                 break;
             case 'message:posted':
                 setMessages((cur) => (cur.some((m) => m.id === ev.payload.message.id) ? cur : [...cur, ev.payload.message]));
@@ -115,13 +169,13 @@ export function RoomPage() {
                 setRuns((cur) => cur.map((r) => (r.id === ev.payload.run.id ? ev.payload.run : r)));
                 break;
             case 'approval:requested':
-                setApprovals((cur) => (cur.some((a) => a.id === ev.payload.approval.id) ? cur : [ev.payload.approval, ...cur]));
+                setApprovals((cur) => mergeApprovals(cur, [ev.payload.approval]));
                 break;
             case 'approval:decided':
-                setApprovals((cur) => cur.map((a) => (a.id === ev.payload.approval.id ? ev.payload.approval : a)));
+                setApprovals((cur) => mergeApprovals(cur, [ev.payload.approval]));
                 break;
             case 'activity':
-                if (ev.payload?.event === 'member_added' || ev.payload?.event === 'member_removed') {
+                if (ev.payload?.event === 'member_added' || ev.payload?.event === 'member_removed' || ev.payload?.event === 'member_role_changed') {
                     void refreshMembers();
                 }
                 break;
@@ -208,11 +262,12 @@ export function RoomPage() {
         return { id: did, name: m?.display_name ?? did?.slice(0, 6) ?? '—', isMe: did === user?.id };
     }, [task, members, user]);
 
-    if (missing) {
+    if (loadError) {
         return (
             <div className="page">
                 <div className="empty">
-                    This room does not exist, or it is a private chat you cannot access.
+                    {loadError === 'missing' ? 'This room does not exist, or you do not have access.' : 'Could not reach the room. Check the local server and try again.'}
+                    {loadError === 'offline' && <div style={{ marginTop: 12 }}><button className="btn btn-accent" onClick={() => retryLoad((n) => n + 1)}>Retry room</button></div>}
                     <div style={{ marginTop: 12 }}><Link className="btn" to="/rooms">Back to rooms</Link></div>
                 </div>
             </div>
@@ -238,12 +293,12 @@ export function RoomPage() {
                             ))}
                         </div>
                         <div className="rel">
-                            <button className="btn btn-ghost btn-sm who-label" onClick={() => setPeopleOpen((v) => !v)}>
+                            <button className="btn btn-ghost btn-sm who-label" aria-expanded={peopleOpen} onClick={() => setPeopleOpen((v) => !v)}>
                                 <IconUsers size={14} /> {members.length} {members.length === 1 ? 'person' : 'people'} · {onlineCount} online
                                 <IconChevronDown size={11} />
                             </button>
                             {peopleOpen && (
-                                <div className="pop" style={{ minWidth: 320 }}>
+                                <div className="pop" style={{ width: 'min(340px, calc(100vw - 28px))', minWidth: 0 }}>
                                     <div className="pop-title">In this room</div>
                                     {members.map((m) => {
                                         const role = m.is_driver ? 'DRIVER' : (m.room_role ?? 'MEMBER');
@@ -266,6 +321,7 @@ export function RoomPage() {
                                                         <button
                                                             className="btn btn-sm btn-ghost"
                                                             title={role === 'REVIEWER' ? 'Make watcher' : 'Make reviewer'}
+                                                            aria-label={`${role === 'REVIEWER' ? 'Make watcher' : 'Make reviewer'}: ${m.display_name}`}
                                                             onClick={async () => {
                                                                 const next = role === 'REVIEWER' ? 'WATCHER' : 'REVIEWER';
                                                                 await api.patch(`/api/v1/tasks/${task.id}/members/${m.user_id}/role`, { role: next });
@@ -327,7 +383,8 @@ export function RoomPage() {
             {/* Tabs */}
             <div className="tabs">
                 <TabBtn id="chat" label="Chat" Icon={IconChat} active={tab} set={setTab} />
-                <TabBtn id="documents" label="Documents" Icon={IconDoc} active={tab} set={setTab} count={evidence.length} />
+                <TabBtn id="review" label="Review desk" Icon={IconDoc} active={tab} set={setTab} count={approvals.filter((a) => a.state === 'PENDING').length} />
+                <TabBtn id="documents" label="Documents" Icon={IconPaperclip} active={tab} set={setTab} count={evidence.length} />
                 <TabBtn id="code" label="Code" Icon={IconCode} active={tab} set={setTab} />
                 <TabBtn id="agent" label="Agent" Icon={IconSpark} active={tab} set={setTab} count={runs.length} />
             </div>
@@ -357,6 +414,23 @@ export function RoomPage() {
                             />
                         )}
                     </div>
+                )}
+                {tab === 'review' && user && (
+                    <ReviewQueue
+                        approvals={approvals} role={driver.isMe ? 'Driver' : canDecide ? 'Reviewer' : myRoomRole === 'WATCHER' ? 'Watcher' : 'Teammate'}
+                        userId={user.id} shared={task.kind === 'SHARED'} connected={connected} canDecide={canDecide}
+                        canRequest={myRoomRole !== 'WATCHER' || hasRole(user.system_roles, 'ADMIN')}
+                        loaded={reviewsLoaded} error={reviewError}
+                        onSync={() => refreshReviews()}
+                        onPeople={canInvite && task.kind === 'SHARED' ? () => setPeopleOpen(true) : undefined}
+                        onRequest={async (subject, context) => {
+                            const row = await api.post<Approval>('/api/v1/approvals', {
+                                task_id: task.id, kind: 'REPORT', summary: subject + '\n\n' + context,
+                            });
+                            setApprovals((current) => mergeApprovals(current, [row]));
+                        }}
+                        onDecide={recordDecision}
+                    />
                 )}
                 {tab === 'documents' && (
                     <div className="room-col">
@@ -391,13 +465,15 @@ export function RoomPage() {
                     <div className="room-col">
                         <AgentTab
                             runs={runs}
-                            approvals={approvals}
+                            approvals={approvals.filter((approval) => approval.kind !== 'REPORT')}
+                            onOpenReviews={() => setTab('review')}
                             canDecide={canDecide}
                             registryAutomations={automations}
                             onRunAutomation={(id, params) => runAutomation(id, params)}
                             onRetry={(p) => void startRun(p, 'TEXT')}
                             onRequestApproval={async () => {
-                                await api.post('/api/v1/approvals', { task_id: task.id, kind: 'OUTPUT', summary: `Review outputs in “${task.title}”` });
+                                const created = await api.post<Approval>('/api/v1/approvals', { task_id: task.id, kind: 'OUTPUT', summary: `Review outputs in “${task.title}”` });
+                                setApprovals((current) => mergeApprovals(current, [created]));
                             }}
                             onDecide={async (aid, decision) => {
                                 await api.post(`/api/v1/approvals/${aid}/decide`, { decision });
@@ -409,12 +485,12 @@ export function RoomPage() {
 
             {/* Driving + composer */}
             <div className="composer-zone">
-                <div className="composer-zone-inner">
+                {tab !== 'review' && <div className="composer-zone-inner">
                     {!connected && (
                         <div className="conn-banner" role="status">
                             <IconAlert size={13} />
                             <span><b>Connection lost.</b> Messages may not send until it recovers.</span>
-                            <button className="btn btn-sm" onClick={() => window.location.reload()}>Retry now</button>
+                            <button className="btn btn-sm" onClick={reconnect}>Retry now</button>
                         </div>
                     )}
                     <div className="drive-row">
@@ -473,14 +549,19 @@ export function RoomPage() {
                         onAttach={(f) => void upload(f)}
                     />
                     <div className="status-line">
-                        Self-hosted stack · {evidence.length === 0 ? 'no sources uploaded yet' : `${evidence.length} source${evidence.length === 1 ? '' : 's'} indexed for retrieval`}
+                        Room evidence · {evidence.length === 0 ? 'no sources uploaded yet' : `${evidence.length} source${evidence.length === 1 ? '' : 's'} attached`}
                     </div>
-                </div>
+                </div>}
             </div>
         </div>
     );
 
     // ── Actions ──────────────────────────────────────────────────
+    async function recordDecision(id: string, decision: ReviewDecision, reason?: string) {
+        const updated = await api.post<Approval>(`/api/v1/approvals/${id}/decide`, { decision, reason });
+        setApprovals((current) => mergeApprovals(current, [updated]));
+    }
+
     async function startRun(prompt: string, capability: 'TEXT' | 'CODE' | 'OCR' | 'VISION' | 'EMBEDDING') {
         const evidenceIds = evidence.map((e) => e.id);
         const run = await api.post<AIRun>(`/api/v1/tasks/${task!.id}/ai/runs`, {
@@ -530,7 +611,7 @@ function TabBtn({ id, label, Icon, active, set, count }: {
     active: Tab; set: (t: Tab) => void; count?: number;
 }) {
     return (
-        <button className={`tab ${active === id ? 'is-active' : ''}`} onClick={() => set(id)}>
+        <button className={`tab ${active === id ? 'is-active' : ''}`} aria-pressed={active === id} onClick={() => set(id)}>
             <Icon size={14} /> {label}
             {count !== undefined && count > 0 && <span className="pill pill-muted" style={{ padding: '0 6px' }}>{count}</span>}
         </button>
@@ -908,11 +989,12 @@ function RunCardSimple({ run, canConfigure, onRetry }: { run: AIRun; canConfigur
 }
 
 function AgentTab({
-    runs, approvals, canDecide, onRetry, onRequestApproval, onDecide,
+    runs, approvals, canDecide, onRetry, onRequestApproval, onDecide, onOpenReviews,
     registryAutomations, onRunAutomation,
 }: {
     runs: AIRun[];
     approvals: Approval[];
+    onOpenReviews: () => void;
     canDecide: boolean;
     onRetry: (p: string) => void;
     onRequestApproval: () => Promise<void>;
@@ -989,7 +1071,7 @@ function AgentTab({
             <div className="agent-col">
                 <section className="card">
                     <div className="row-between" style={{ marginBottom: 'var(--s-2)' }}>
-                        <div className="card-title" style={{ marginBottom: 0 }}>Approvals</div>
+                        <div className="card-title" style={{ marginBottom: 0 }}>AI output approvals</div>
                         <div className="row" style={{ gap: 8 }}>
                             {pending > 0 && <span className="pill pill-warn">{pending} pending</span>}
                             <button className="btn btn-sm" disabled={busy} onClick={async () => { setBusy(true); try { await onRequestApproval(); } finally { setBusy(false); } }}>
@@ -998,7 +1080,7 @@ function AgentTab({
                         </div>
                     </div>
                     {approvals.length === 0 ? (
-                        <div className="muted">No approvals requested for this room.</div>
+                        <div className="muted">No output approvals requested. <button type="button" className="btn btn-sm" onClick={onOpenReviews}>Open human review desk</button></div>
                     ) : (
                         <div className="stack">
                             {approvals.map((a) => (
