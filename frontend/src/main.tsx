@@ -1,7 +1,8 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter } from 'react-router-dom';
+import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import { App } from './App';
+import { SampleRoom } from './pages/SampleRoom';
 import { AuthProvider } from './store/auth';
 import './styles.css';
 
@@ -11,9 +12,10 @@ if (!container) throw new Error('missing #root');
 createRoot(container).render(
     <StrictMode>
         <BrowserRouter>
-            <AuthProvider>
-                <App />
-            </AuthProvider>
+            <Routes>
+                <Route path="/demo" element={<SampleRoom />} />
+                <Route path="/*" element={<AuthProvider><App /></AuthProvider>} />
+            </Routes>
         </BrowserRouter>
     </StrictMode>,
 );
