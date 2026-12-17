@@ -96,7 +96,8 @@ Status machine: `DRAFT → OPEN → IN_PROGRESS → AWAITING_APPROVAL → APPROV
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/models` | all model configs |
+| GET | `/models` | saved registry; key and settings redacted |
+| GET | `/models/runtime` | authenticated; configured IDs from engine health only, or 503 if unknown |
 | POST/PATCH/DELETE | `/models[/:id]` | ADMIN; one default per capability is enforced |
 | GET | `/routing-policies` | list |
 | POST/PATCH/DELETE | `/routing-policies[/:id]` | ADMIN |

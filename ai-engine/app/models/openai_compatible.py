@@ -53,7 +53,9 @@ class OpenAICompatibleProvider(ModelProvider):
         base_url, api_key = self._endpoints.get(capability, (None, None))
         if not base_url:
             return self._endpoints[None]
-        return base_url, api_key or self._endpoints[None][1]
+        # An explicit endpoint may be a different provider. Never forward a
+        # default credential there unless it is the same configured endpoint.
+        return base_url, api_key or (self._endpoints[None][1] if base_url == self._endpoints[None][0] else "")
 
     async def _http(self, capability: str | None = None) -> httpx.AsyncClient:
         client = self._clients.get(capability)
@@ -62,7 +64,7 @@ class OpenAICompatibleProvider(ModelProvider):
             client = httpx.AsyncClient(
                 base_url=base_url,
                 headers={
-                    "Authorization": f"Bearer {api_key}",
+                    **({"Authorization": f"Bearer {api_key}"} if api_key else {}),
                     "Content-Type": "application/json",
                 },
                 timeout=self._timeout,

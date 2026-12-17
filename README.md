@@ -61,7 +61,7 @@ Note: the AI engine maps to **host port 18000** (8000 was occupied by an unrelat
 Requirements: Docker with the compose plugin.
 
 ```bash
-git clone <repo> && cd demo
+git clone https://github.com/alokrajshahi04/AI-multiplayer.git && cd AI-multiplayer
 cp .env.example .env          # then edit secrets (JWT_SECRET, MINIO_*, AI_ENGINE_SHARED_SECRET)
 make up                       # builds + starts the whole stack
 docker compose ps             # all five services should be up/healthy
@@ -82,6 +82,19 @@ Open **http://localhost:3000** and sign in.
 The seed also creates a **Default Workspace**, five **model configs** (OCR / VISION / TEXT / CODE / EMBEDDING pointing at a local OpenAI-compatible endpoint), and an active **routing policy**.
 
 ---
+
+### Which models are configured?
+
+Open **Diagnostics** to see the five model IDs reported by the running engine. A healthy engine is not proof of successful inference. The saved model registry is inventory only: to change routing, set the model ID and base URL in the engine environment and recreate that service. Set a separate credential for each distinct capability endpoint if needed; it will not inherit the default credential across endpoints. Keep secrets out of registry URLs.
+
+Offline regression checks (with dependencies installed):
+
+```sh
+(cd contracts && npm run build)
+(cd backend && npm run build && node --test tests/model-status.test.mjs)
+(cd frontend && npm run build)
+(cd ai-engine && python -m unittest tests.test_provider)
+```
 
 ## Verification
 

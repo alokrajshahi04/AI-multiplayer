@@ -13,7 +13,7 @@ export function DiagnosticsPop({ sys, isAdmin, onClose }: { sys: SysStatus; isAd
     );
 
     return (
-        <div className="pop" style={{ minWidth: 340 }}>
+        <div className="pop" style={{ width: 'min(340px, 84vw)', maxHeight: '75vh', overflowY: 'auto' }}>
             <div className="row-between" style={{ marginBottom: 4 }}>
                 <div className="pop-title" style={{ padding: 0 }}>Diagnostics</div>
                 <button className="btn btn-ghost btn-sm" onClick={onClose} style={{ padding: '2px 6px' }}>Esc</button>
@@ -24,14 +24,24 @@ export function DiagnosticsPop({ sys, isAdmin, onClose }: { sys: SysStatus; isAd
                     {svc('Object store', h.services.object_store === 'ok')}
                     {svc('AI engine', h.services.ai_engine === 'ok')}
                     <div className="muted mono" style={{ padding: '4px 8px 0', fontSize: 10.5 }}>
-                        v{h.version} · uptime {Math.floor(h.uptime_seconds / 60)}m · status {h.status}
+                        {h.version && `v${h.version} · `}{Number.isFinite(h.uptime_seconds) && `uptime ${Math.floor(h.uptime_seconds / 60)}m · `}status {h.status}
                     </div>
                 </>
             ) : (
                 <div className="muted" style={{ padding: '4px 8px', fontSize: 'var(--fz-small)' }}>Backend unreachable.</div>
             )}
             <div className="pop-sep" />
-            <div className="pop-title">Model endpoints</div>
+            <div className="pop-title">Engine configuration</div>
+            <div className="muted" style={{padding: '4px 8px'}}>Configured IDs only. No inference was run.</div>
+            {sys.runtime ? Object.entries(sys.runtime).map(([capability, model]) => (
+                <div className="pop-row" key={capability}>
+                    <span>{capability}</span>
+                    <span className="mono" style={{overflowWrap:'anywhere'}}>{model}</span>
+                </div>
+            )) : <p className="muted">Engine configuration unavailable.</p>}
+            <button className="btn btn-sm" onClick={sys.load}>Refresh status</button>
+            <div className="pop-sep" />
+            <div className="pop-title">Saved registry · not runtime settings</div>
             {sys.models.length === 0 ? (
                 <div className="muted" style={{ padding: '0 8px', fontSize: 'var(--fz-small)' }}>None configured.</div>
             ) : (

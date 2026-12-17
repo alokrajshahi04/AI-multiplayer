@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { publicModel, runtimeModels } from './model-status.js';
 import { asUser, forbidden, notFound } from '../utils/errors.js';
 import { parseBody, parseQuery } from '../utils/validation.js';
 import {
@@ -71,7 +72,12 @@ export async function governanceRoutes(app: any): Promise<void> {
     app.addHook('preHandler', app.authenticate);
 
     // ── Models ──────────────────────────────────────────────
-    app.get('/api/v1/models', async () => listModelConfigs());
+    app.get('/api/v1/models', async () => (await listModelConfigs()).map(publicModel));
+    app.get('/api/v1/models/runtime', async (_req: any, reply: any) => {
+        const models = await runtimeModels();
+        if (!models) return reply.status(503).send({ code: 'ENGINE_UNAVAILABLE', message: 'Engine configuration unavailable.' });
+        return models;
+    });
 
     app.post('/api/v1/models', async (req: any, reply: any) => {
         const u = asUser(req);
@@ -88,7 +94,7 @@ export async function governanceRoutes(app: any): Promise<void> {
             settings: body.settings ?? {},
         });
         audit({ actor_id: u.sub, event: 'MODEL_CONFIG_CHANGED', target_id: created.id });
-        return reply.status(201).send(created);
+        return reply.status(201).send(publicModel(created));
     });
 
     app.patch('/api/v1/models/:id', async (req: any) => {
@@ -99,7 +105,7 @@ export async function governanceRoutes(app: any): Promise<void> {
         const updated = await updateModelConfig(id, body);
         if (!updated) throw notFound('model config not found');
         audit({ actor_id: u.sub, event: 'MODEL_CONFIG_CHANGED', target_id: id });
-        return updated;
+        return publicModel(updated);
     });
 
     app.delete('/api/v1/models/:id', async (req: any) => {

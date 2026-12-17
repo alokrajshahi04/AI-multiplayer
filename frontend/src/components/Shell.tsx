@@ -14,11 +14,13 @@ import {
 export interface SysStatus {
     health: HealthResponse | null;
     models: ModelConfig[];
+    runtime: Record<string, string> | null;
     load: () => void;
 }
 
 export function useSysStatus(pollMs = 30000): SysStatus {
     const [health, setHealth] = useState<HealthResponse | null>(null);
+    const [runtime, setRuntime] = useState<Record<string, string> | null>(null);
     const [models, setModels] = useState<ModelConfig[]>([]);
     const load = useCallback(async () => {
         try {
@@ -26,13 +28,14 @@ export function useSysStatus(pollMs = 30000): SysStatus {
             setHealth(h && typeof h === 'object' && 'services' in h ? h : null);
         } catch { setHealth(null); }
         try { setModels(await api.get<ModelConfig[]>('/api/v1/models')); } catch { setModels([]); }
+        try { setRuntime(await api.get<Record<string, string>>('/api/v1/models/runtime')); } catch { setRuntime(null); }
     }, []);
     useEffect(() => {
         void load();
         const t = window.setInterval(() => void load(), pollMs);
         return () => window.clearInterval(t);
     }, [load, pollMs]);
-    return { health, models, load };
+    return { health, models, runtime, load };
 }
 
 // ── Top status bar ───────────────────────────────────────────────
@@ -49,10 +52,9 @@ function TopStatusBar({ sys, title }: { sys: SysStatus; title: string }) {
     useEffect(() => { void loadNotifs(); }, [loadNotifs]);
 
     const engine = sys.health?.services?.ai_engine ?? 'down';
-    const textModels = sys.models.filter((m) => m.capability === 'TEXT');
     const modelLine = engine === 'ok'
-        ? (textModels.length ? `Local inference · Model: ${textModels.find((m) => m.is_default)?.model_id ?? 'default'}` : 'Local inference · Model: Not configured')
-        : 'Local inference · AI engine offline';
+        ? (sys.runtime?.TEXT ? `Engine configured · ${sys.runtime.TEXT}` : 'Engine online · Model unknown')
+        : 'AI engine offline';
 
     return (
         <div className="topbar">
