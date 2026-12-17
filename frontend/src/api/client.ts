@@ -71,7 +71,7 @@ async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
 }
 
 export const api = {
-    get: <T,>(path: string) => request<T>(path),
+    get: <T,>(path: string, signal?: AbortSignal) => request<T>(path, { signal }),
     post: <T,>(path: string, json?: unknown) => request<T>(path, { method: 'POST', json }),
     patch: <T,>(path: string, json?: unknown) => request<T>(path, { method: 'PATCH', json }),
     del: <T,>(path: string) => request<T>(path, { method: 'DELETE' }),

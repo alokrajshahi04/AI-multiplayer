@@ -149,8 +149,8 @@ export function setActiveWorkspaceId(id: string) {
     localStorage.setItem(WS_KEY, id);
 }
 
-export async function loadWorkspaces(): Promise<Workspace[]> {
-    const list = await api.get<Workspace[]>('/api/v1/workspaces');
+export async function loadWorkspaces(signal?: AbortSignal): Promise<Workspace[]> {
+    const list = await api.get<Workspace[]>('/api/v1/workspaces', signal);
     const stored = getActiveWorkspaceId();
     if (list.length && (!stored || !list.some((w) => w.id === stored))) {
         // Land in the seeded default workspace when present, else the first.

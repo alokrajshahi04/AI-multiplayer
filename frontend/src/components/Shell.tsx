@@ -178,26 +178,35 @@ export function Shell({ children }: { children: ReactNode }) {
     const isAdmin = hasRole(user?.system_roles, 'ADMIN');
 
     const [wsTick, setWsTick] = useState(0);
+    const roomRequest = useRef(0);
 
     const reloadRooms = useCallback(async () => {
         if (!user) return;
+        const current = ++roomRequest.current;
         try {
             const list = await loadWorkspaces();
+            if (current !== roomRequest.current) return;
             setWorkspaces(list);
+            if (!list.length) { setRooms([]); return; }
             // Scope the rail to the active workspace — switching workspaces
             // changes which rooms appear, their counts, and the activity feed.
             const active = localStorage.getItem('tolti.ws');
             const qs = new URLSearchParams({ page_size: '50' });
             if (active) qs.set('workspace_id', active);
             const r = await api.get<{ items: Task[] }>(`/api/v1/tasks?${qs}`);
-            setRooms(r.items);
+            if (current === roomRequest.current && active === localStorage.getItem('tolti.ws')) setRooms(r.items);
         } catch { /* session may be settling */ }
     }, [user, wsTick]);
 
     useEffect(() => { void reloadRooms(); }, [reloadRooms, location.pathname]);
     useEffect(() => {
         const roomsChanged: EventListener = () => { void reloadRooms(); };
-        const wsChanged: EventListener = () => setWsTick((t) => t + 1);
+        const wsChanged: EventListener = () => {
+            ++roomRequest.current;
+            setRooms([]);
+            setNewChat(null);
+            setWsTick((t) => t + 1);
+        };
         window.addEventListener('tolti:rooms-changed', roomsChanged);
         window.addEventListener('tolti:ws-changed', wsChanged);
         return () => {
